@@ -177,14 +177,25 @@ public abstract class Result {
      * @return a PopupMenu object
      */
     public ListPopup getPopupMenu(final Context context, final RecordAdapter parent, final View parentView) {
+        return getPopupMenu(context, parent, parentView, null);
+    }
+
+    public ListPopup getPopupMenu(Context context, RecordAdapter parent, View parentView, Runnable resizeFavorite) {
         ArrayAdapter<ListPopup.Item> adapter = new ArrayAdapter<>(context, R.layout.popup_list_item);
         ListPopup menu = buildPopupMenu(context, adapter, parent, parentView);
 
+        if (resizeFavorite != null) {
+            adapter.insert(new ListPopup.Item(context, R.string.resize_favorite), 0);
+        }
         menu.setOnItemClickListener(new ListPopup.OnItemClickListener() {
             @Override
             public void onItemClick(ListAdapter adapter, View view, int position) {
                 @StringRes int stringId = ((ListPopup.Item) adapter.getItem(position)).stringId;
-                popupMenuClickHandler(view.getContext(), parent, stringId, parentView);
+                if (resizeFavorite != null && stringId == R.string.resize_favorite) {
+                    resizeFavorite.run();
+                } else {
+                    popupMenuClickHandler(view.getContext(), parent, stringId, parentView);
+                }
             }
         });
 

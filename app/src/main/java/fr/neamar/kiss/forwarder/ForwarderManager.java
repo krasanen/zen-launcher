@@ -135,6 +135,7 @@ public class ForwarderManager extends Forwarder {
     }
 
     public void onDisplayKissBar(Boolean display) {
+        favoritesForwarder.updateHomeVisibility();
         experienceTweaks.onDisplayKissBar(display);
     }
 

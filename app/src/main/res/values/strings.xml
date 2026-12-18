@@ -376,6 +376,13 @@
     <string name="ui_item_contact_hint_message_facebook">Facebook message</string>
     <string name="ui_item_contact_hint_sms">SMS message</string>
     <string name="ui_item_contact_hint_call_cell">Cellular call</string>
+    <string name="resize_favorite">Resize favorite</string>
+    <string-array name="home_favorite_size_labels">
+        <item>Small</item>
+        <item>Standard</item>
+        <item>Large</item>
+        <item>Extra large</item>
+    </string-array>
     <string name="menu_widget_resize">Resize Widget</string>
     <string name="resize_widget_hint">Drag corners to resize, center to move</string>
     <string name="widget_picker_search_hint">Search widgets…</string>

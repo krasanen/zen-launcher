@@ -249,6 +249,13 @@
             layout="@layout/main_empty" />
     </ScrollView>
 
+    <FrameLayout
+        android:id="@+id/homeFavorites"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:layout_alignParentTop="true"
+        android:layout_above="@id/externalFavoriteBar" />
+
     <include
         android:id="@+id/mainKissbar"
         layout="@layout/main_kissbar"

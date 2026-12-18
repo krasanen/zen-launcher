@@ -6,6 +6,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
 import android.content.SharedPreferences;
+import android.graphics.PointF;
 import android.content.pm.ShortcutInfo;
 import android.os.Build;
 import android.os.IBinder;
@@ -807,39 +808,34 @@ public class DataHandler
         return favorites;
     }
 
-    /**
-     * This method is used to set the specific position of an app in the fav array.
-     *
-     * @param context  The mainActivity context
-     * @param id       the app you want to set the position of
-     * @param position the new position of the fav
-     */
-    public void setFavoritePosition(MainActivity context, String id, int position) {
-        if (BuildConfig.DEBUG) Log.d(TAG,"setFavoritePosition:" + id + ":"+position);
-        List<Pojo> currentFavorites = getFavorites();
-        List<String> favAppsList = new ArrayList<>();
+    @Nullable
+    public PointF getHomeFavoritePosition(String id) {
+        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
+        if (!prefs.contains("favorite-x:" + id)) return null;
+        return new PointF(prefs.getFloat("favorite-x:" + id, 0), prefs.getFloat("favorite-y:" + id, 0));
+    }
 
-        for (Pojo pojo : currentFavorites) {
-            favAppsList.add(pojo.getFavoriteId());
-        }
+    public int getHomeFavoriteSizeDp(String id) {
+        return PreferenceManager.getDefaultSharedPreferences(context).getInt("favorite-size:" + id, 58);
+    }
 
-        int currentPos = favAppsList.indexOf(id);
-        if (currentPos == -1) {
-            Log.e(TAG, "Couldn't find id in favAppsList");
-            return;
-        }
-        // Clamp the position so we don't just extend past the end of the array.
-        position = Math.min(position, favAppsList.size() - 1);
+    public void setHomeFavoriteSizeDp(String id, int sizeDp) {
+        PreferenceManager.getDefaultSharedPreferences(context).edit().putInt("favorite-size:" + id, sizeDp).apply();
+    }
 
-        favAppsList.remove(currentPos);
-        favAppsList.add(position, id);
-
-        String newFavList = TextUtils.join(";", favAppsList);
-
+    public void placeFavoriteOnHome(String id, float x, float y) {
         PreferenceManager.getDefaultSharedPreferences(context).edit()
-                .putString("favorite-apps-list", newFavList + ";").apply();
+                .putFloat("favorite-x:" + id, x).putFloat("favorite-y:" + id, y).apply();
+    }
 
-        context.onFavoriteChange();
+    public void placeFavoriteOnBar(String id, @Nullable String beforeId) {
+        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
+        List<String> ids = new ArrayList<>(Arrays.asList(prefs.getString("favorite-apps-list", "").split(";")));
+        if (!ids.remove(id)) return;
+        int target = ids.indexOf(beforeId);
+        ids.add(target < 0 ? ids.size() : target, id);
+        prefs.edit().remove("favorite-x:" + id).remove("favorite-y:" + id)
+                .putString("favorite-apps-list", TextUtils.join(";", ids) + ";").apply();
     }
 
     /**
@@ -871,6 +867,7 @@ public class DataHandler
         }
 
         PreferenceManager.getDefaultSharedPreferences(context).edit()
+                .remove("favorite-x:" + id).remove("favorite-y:" + id).remove("favorite-size:" + id)
                 .putString("favorite-apps-list", favApps + id + ";").apply();
 
         boolean excludedApps = PreferenceManager.getDefaultSharedPreferences(context).
@@ -892,6 +889,7 @@ public class DataHandler
         }
 
         PreferenceManager.getDefaultSharedPreferences(context).edit()
+                .remove("favorite-x:" + id).remove("favorite-y:" + id).remove("favorite-size:" + id)
                 .putString("favorite-apps-list", favApps.replace(id + ";", "")).apply();
 
         boolean excludedApps = PreferenceManager.getDefaultSharedPreferences(context).

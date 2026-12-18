@@ -1,13 +1,12 @@
 package fr.neamar.kiss.forwarder;
 
-import android.content.Context;
+import android.app.AlertDialog;
+import android.content.ClipData;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
-import android.graphics.Bitmap;
-import android.graphics.Canvas;
+import android.graphics.PointF;
 import android.graphics.Matrix;
-import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.net.Uri;
 import android.os.AsyncTask;
@@ -19,7 +18,13 @@ import android.view.HapticFeedbackConstants;
 import android.view.LayoutInflater;
 import android.view.MotionEvent;
 import android.view.View;
-import android.view.ViewTreeObserver;
+import android.view.Gravity;
+import android.view.ViewConfiguration;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 import android.widget.ImageView;
 import android.widget.RelativeLayout;
 import android.widget.TextView;
@@ -39,7 +44,6 @@ import fr.neamar.kiss.result.AppResult;
 import fr.neamar.kiss.result.ContactsResult;
 import fr.neamar.kiss.result.Result;
 import fr.neamar.kiss.result.ShortcutsResult;
-import fr.neamar.kiss.result.TagDummyResult;
 import fr.neamar.kiss.ui.ListPopup;
 import fr.neamar.kiss.ui.ShapedContactBadge;
 
@@ -49,34 +53,11 @@ public class Favorites extends Forwarder implements View.OnClickListener, View.O
     // Package used by Android when an Intent can be matched with more than one app
     public static final String DEFAULT_RESOLVER = "com.android.internal.app.ResolverActivity";
 
-    /**
-     * IDs for the favorites buttons
-     */
-    private final ArrayList<RelativeLayout> favoritesViews = new ArrayList<RelativeLayout>();
-
-    /**
-     * Currently displayed favorites
-     */
-    private ArrayList<Pojo> favoritesPojo = new ArrayList<>();
-
-    /**
-     * Globals for drag and drop support
-     */
-    private static long startTime = 0; // Start of the drag and drop, used for long press menu
-    private float currentX = 0.0f; // Current X position of the drag op, this is 0 on DRAG END so we keep a copy here
-    private Pojo overApp; // the view for the DRAG_END event is typically wrong, so we store a reference of the last dragged over app.
-
-    /**
-     * Configuration for drag and drop
-     */
-    private final int MOVE_SENSITIVITY = 5; // How much you need to move your finger to be considered "moving"
-    private final int LONG_PRESS_DELAY = 250; // How long to hold your finger in place to trigger the app menu.
-
-    // Use so we don't over process on the drag events.
-    private boolean mDragEnabled = true;
-    private boolean isDragging = false;
-    private boolean contextMenuShown = false;
-    private int favCount = -1;
+    private static final int[] HOME_SIZES_DP = {48, 58, 76, 96};
+    private FrameLayout home;
+    private View draggedImage;
+    private float downX;
+    private float downY;
 
     Favorites(MainActivity mainActivity) {
         super(mainActivity);
@@ -92,6 +73,20 @@ public class Favorites extends Forwarder implements View.OnClickListener, View.O
             // Hide the external bar
             mainActivity.findViewById(R.id.externalFavoriteBar).setVisibility(View.GONE);
         }
+
+        home = mainActivity.findViewById(R.id.homeFavorites);
+        home.setOnDragListener(this);
+        mainActivity.favoritesBar.setOnDragListener(this);
+        ViewCompat.setOnApplyWindowInsetsListener(home, (view, windowInsets) -> {
+            Insets insets = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars()
+                    | WindowInsetsCompat.Type.displayCutout());
+            home.setPadding(insets.left, insets.top, insets.right, 0);
+            return windowInsets;
+        });
+        home.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+            for (int i = 0; i < home.getChildCount(); i++)
+                positionHomeItem(home.getChildAt(i));
+        });
 
         if (prefs.getBoolean("firstRun", true)) {
             if (BuildConfig.DEBUG) Log.d(TAG,"firstRun");
@@ -136,174 +131,145 @@ public class Favorites extends Forwarder implements View.OnClickListener, View.O
         }
     }
 
-    private static Bitmap drawableToBitmap(Drawable drawable) {
-        if (drawable instanceof BitmapDrawable) {
-            BitmapDrawable bitmapDrawable = (BitmapDrawable) drawable;
-            if (bitmapDrawable.getBitmap() != null) {
-                return bitmapDrawable.getBitmap();
-            }
-        }
-
-        Bitmap bitmap;
-        if (drawable.getIntrinsicWidth() <= 0 || drawable.getIntrinsicHeight() <= 0) {
-            // Single color bitmap will be created of 1x1 pixel
-            bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
-        } else {
-            bitmap = Bitmap.createBitmap(drawable.getIntrinsicWidth(), drawable.getIntrinsicHeight(), Bitmap.Config.ARGB_8888);
-        }
-
-        Canvas canvas = new Canvas(bitmap);
-        drawable.setBounds(0, 0, canvas.getWidth(), canvas.getHeight());
-        drawable.draw(canvas);
-        return bitmap;
+    private DataHandler dataHandler() {
+        return KissApplication.getApplication(mainActivity).getDataHandler();
     }
 
     void onFavoriteChange() {
-        favoritesPojo = KissApplication.getApplication(mainActivity).getDataHandler()
-                .getFavorites();
-
-        favCount = favoritesPojo.size();
-        LayoutInflater layoutInflater = null;
-
-        // Don't look for items after favIds length, we won't be able to display them
-        for (int i = 0; i < favoritesPojo.size(); i++) {
-            Pojo pojo = favoritesPojo.get(i);
-
-            ImageView image;
-            TextView textView = null;
-            boolean favbarAppNames = prefs.getBoolean("enable-favbar-appnames", true);
-            if (favoritesViews.size() <= i) {
-                if (layoutInflater == null) {
-                    layoutInflater = (LayoutInflater) mainActivity.favoritesBar.getContext()
-                            .getSystemService(Context.LAYOUT_INFLATER_SERVICE);
-                }
-                assert layoutInflater != null;
-                RelativeLayout layout = (RelativeLayout) layoutInflater.inflate(R.layout.favorite_item, mainActivity.favoritesBar, false);
-                image = layout.findViewById(R.id.favorite_item_image);
-                image.setTag(i);
-                image.setOnDragListener(this);
-                image.setOnTouchListener(this);
-                image.setFocusable(true);
-                image.setClickable(true);
-                image.setScaleType(ImageView.ScaleType.FIT_CENTER);
-                textView = layout.findViewById(R.id.favorite_item_text);
-                textView.setText(pojo.getName());
-                mainActivity.favoritesBar.addView(layout);
-                favoritesViews.add(layout);
-             } else {
-                image =  favoritesViews.get(i).findViewById(R.id.favorite_item_image);
-                textView = favoritesViews.get(i).findViewById(R.id.favorite_item_text);
-            }
-
-            Result result = Result.fromPojo(mainActivity, pojo);
-            Drawable drawable = result.getDrawable(mainActivity);
-            if (drawable != null) {
-                if (result instanceof ContactsResult) {
-                    drawable = ShapedContactBadge.getShapedDrawable(image.getContext(), drawable);
-                }
-                image.setImageDrawable(drawable);
-            } else {
-                if (result instanceof AppResult) {
-                    image.setImageResource(android.R.drawable.sym_def_app_icon);
-                } else if (result instanceof ShortcutsResult) {
-                    image.setImageResource(R.drawable.ic_open_in_browser_24px);
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                        image.setColorFilter(mainActivity.getColor(R.color.zenlauncher));
-                    }
-                } else if (result instanceof TagDummyResult) {
-                    image.setImageDrawable(result.getFavoriteDrawable(image.getContext(), image));
-                }
-            }
-            if (favbarAppNames) {
-                image.setPadding(10,0,10,0);
-                textView.setVisibility(View.VISIBLE);
-                int size;
-                try {
-                    size = Integer.parseInt(prefs.getString("favorite-text-size", "12"));
-                } catch (NumberFormatException e){
-                    size = 12;
-                }
-                textView.setTextSize(size);
-                textView.setHeight(size);
-                if (pojo instanceof ShortcutPojo){
-                    String name = pojo.getName().replaceFirst("https://","");
-                    name = name.replaceFirst("www.","");
-                    textView.setText(name);
+        if (draggedImage != null) return; // Rebind after the drag ends.
+        int dockCount = 0;
+        int homeCount = 0;
+        DataHandler data = dataHandler();
+        for (Pojo pojo : data.getFavorites()) {
+            PointF position = data.getHomeFavoritePosition(pojo.getFavoriteId());
+            ViewGroup parent = position == null ? mainActivity.favoritesBar : home;
+            int index = position == null ? dockCount++ : homeCount++;
+            View layout = parent.getChildAt(index);
+            if (layout == null) {
+                layout = LayoutInflater.from(mainActivity).inflate(R.layout.favorite_item, parent, false);
+                if (parent == home) {
+                    parent.addView(layout, new FrameLayout.LayoutParams(0, 0, Gravity.TOP | Gravity.LEFT));
                 } else {
-                    textView.setText(pojo.getName());
+                    parent.addView(layout);
                 }
-
-            } else {
-                if (isExternalFavoriteBarEnabled()) {
-                    image.setPadding(10, 0, 10, 25);
-                } else {
-                    image.setPadding(10, 10, 10, 10);
+                ImageView icon = layout.findViewById(R.id.favorite_item_image);
+                icon.setOnTouchListener(this);
+                icon.setOnClickListener(this);
+                icon.setOnLongClickListener(this);
+                icon.setFocusable(true);
+                icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                listenForBadgeLayout(layout.findViewById(R.id.fav_item_badge_count), icon);
+                listenForBadgeLayout(layout.findViewById(R.id.fav_item_notification_count), icon);
+            }
+            if (position != null) {
+                int size = homeSizePx(pojo.getFavoriteId());
+                ViewGroup.LayoutParams params = layout.getLayoutParams();
+                if (params.width != size || params.height != size) {
+                    params.width = size;
+                    params.height = size;
+                    layout.setLayoutParams(params);
                 }
-                textView.setVisibility(View.GONE);
+                layout.setTag(position);
+                positionHomeItem(layout);
             }
-            image.setVisibility(View.VISIBLE);
-            image.setContentDescription(pojo.getName());
-            favoritesViews.get(i).setVisibility(View.VISIBLE);
-            TextView badgeView = (favoritesViews.get(i).findViewById(R.id.fav_item_badge_count));
-            if (pojo.getBadgeCount() > 0) {
-                badgeView.setText(pojo.getBadgeText());
-                badgeView.setVisibility(View.VISIBLE);
-                badgeView.getViewTreeObserver().addOnGlobalLayoutListener(new ViewTreeObserver.OnGlobalLayoutListener() {
-                    @Override
-                    public void onGlobalLayout() {
-                        int width = badgeView.getMeasuredWidth();
-                        int height = badgeView.getMeasuredHeight();
-                        if (isExternalFavoriteBarEnabled()) {
-                            badgeView.setX(getBitmapOffset(image)[2] - (width));
-                            badgeView.setY(getBitmapOffset(image)[3] - (height));
-                        } else {
-                            badgeView.setX(getBitmapOffset(image)[2] - (width>>1));
-                        }
-                    }
-                });
-
-            } else {
-                badgeView.setVisibility(View.GONE);
-            }
-
-
-            TextView notificationView = (favoritesViews.get(i).findViewById(R.id.fav_item_notification_count));
-            if (pojo.getNotificationCount()>0) {
-                notificationView.setVisibility(View.VISIBLE);
-
-                notificationView.getViewTreeObserver().addOnGlobalLayoutListener(new ViewTreeObserver.OnGlobalLayoutListener() {
-                    @Override
-                    public void onGlobalLayout() {
-                        int width = notificationView.getMeasuredWidth();
-                        if (isExternalFavoriteBarEnabled()) {
-                            notificationView.setX(getBitmapOffset(image)[2] - (width));
-
-                        } else {
-                            notificationView.setX(getBitmapOffset(image)[2] - (width>>1));
-                        }
-                    }
-                });
-
-            } else {
-                notificationView.setVisibility(View.GONE);
-            }
-
-            if (result instanceof AppResult) {
-                String packageName = ((AppResult) result).getPackageName();
-                notificationView.setTag(packageName);
-            } else if (result instanceof ContactsResult){
-                notificationView.setTag(pojo.getNotificationPackage()+result.pojo.getName());
-            }
-
+            bindFavorite(layout, pojo);
         }
 
-        // Hide empty favorites (not enough favorites yet)
-        for (int i = favoritesPojo.size(); i < favoritesViews.size(); i++) {
-            favoritesViews.get(i).setVisibility(View.GONE);
-        }
-
-        mDragEnabled = favCount > 1;
+        mainActivity.favoritesBar.removeViews(dockCount, mainActivity.favoritesBar.getChildCount() - dockCount);
+        home.removeViews(homeCount, home.getChildCount() - homeCount);
     }
+
+    private void bindFavorite(View layout, Pojo pojo) {
+        ImageView image = layout.findViewById(R.id.favorite_item_image);
+        image.setTag(pojo);
+        image.clearColorFilter();
+        TextView textView = layout.findViewById(R.id.favorite_item_text);
+        boolean favbarAppNames = prefs.getBoolean("enable-favbar-appnames", true);
+        Result result = Result.fromPojo(mainActivity, pojo);
+        Drawable drawable = result.getDrawable(mainActivity);
+        if (drawable != null) {
+            if (result instanceof ContactsResult) {
+                drawable = ShapedContactBadge.getShapedDrawable(image.getContext(), drawable);
+            }
+            image.setImageDrawable(drawable);
+        } else {
+            if (result instanceof AppResult) {
+                image.setImageResource(android.R.drawable.sym_def_app_icon);
+            } else if (result instanceof ShortcutsResult) {
+                image.setImageResource(R.drawable.ic_open_in_browser_24px);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    image.setColorFilter(mainActivity.getColor(R.color.zenlauncher));
+                }
+            } else {
+                image.setImageDrawable(result.getFavoriteDrawable(image.getContext(), image));
+            }
+        }
+        if (favbarAppNames) {
+            image.setPadding(10,0,10,0);
+            textView.setVisibility(View.VISIBLE);
+            int size;
+            try {
+                size = Integer.parseInt(prefs.getString("favorite-text-size", "12"));
+            } catch (NumberFormatException e){
+                size = 12;
+            }
+            textView.setTextSize(size);
+            textView.setHeight(size);
+            if (pojo instanceof ShortcutPojo){
+                String name = pojo.getName().replaceFirst("https://","");
+                name = name.replaceFirst("www.","");
+                textView.setText(name);
+            } else {
+                textView.setText(pojo.getName());
+            }
+
+        } else {
+            if (isExternalFavoriteBarEnabled()) {
+                image.setPadding(10, 0, 10, 25);
+            } else {
+                image.setPadding(10, 10, 10, 10);
+            }
+            textView.setVisibility(View.GONE);
+        }
+        image.setVisibility(View.VISIBLE);
+        image.setContentDescription(pojo.getName());
+        TextView badgeView = layout.findViewById(R.id.fav_item_badge_count);
+        badgeView.setVisibility(pojo.getBadgeCount() > 0 ? View.VISIBLE : View.GONE);
+        badgeView.setText(pojo.getBadgeText());
+        TextView notificationView = layout.findViewById(R.id.fav_item_notification_count);
+        notificationView.setVisibility(pojo.getNotificationCount() > 0 ? View.VISIBLE : View.GONE);
+
+        if (result instanceof AppResult) {
+            String packageName = ((AppResult) result).getPackageName();
+            notificationView.setTag(packageName);
+        } else if (result instanceof ContactsResult) {
+            notificationView.setTag(pojo.getNotificationPackage() + pojo.getName());
+        } else {
+            notificationView.setTag(null);
+        }
+    }
+
+    private void positionHomeItem(View item) {
+        PointF position = (PointF) item.getTag();
+        int width = home.getWidth() - home.getPaddingLeft() - home.getPaddingRight();
+        item.setTranslationX(position.x * Math.max(0, width - item.getLayoutParams().width));
+        item.setTranslationY(position.y * Math.max(0, home.getHeight() - home.getPaddingTop() - item.getLayoutParams().height));
+    }
+
+    private void listenForBadgeLayout(View badge, ImageView image) {
+        badge.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+            if (image.getDrawable() == null) return;
+            int[] offset = getBitmapOffset(image);
+            if (isExternalFavoriteBarEnabled()) {
+                badge.setX(offset[2] - badge.getWidth());
+                if (badge.getId() == R.id.fav_item_badge_count)
+                    badge.setY(offset[3] - badge.getHeight());
+            } else {
+                badge.setX(offset[2] - badge.getWidth() / 2f);
+            }
+        });
+    }
+
     public static int[] getBitmapOffset(ImageView img) {
         int[] offset = new int[4];
         float[] values = new float[9];
@@ -318,7 +284,14 @@ public class Favorites extends Forwarder implements View.OnClickListener, View.O
 
         return offset;
     }
+    void updateHomeVisibility() {
+        boolean visible = draggedImage != null || (!mainActivity.isViewingAllApps()
+                && mainActivity.searchEditText.length() == 0 && mainActivity.adapter.isEmpty());
+        home.setVisibility(visible ? View.VISIBLE : View.GONE);
+    }
+
     void updateSearchRecords(String query) {
+        updateHomeVisibility();
         if (query.isEmpty()) {
             mainActivity.favoritesBar.setVisibility(View.VISIBLE);
         } else {
@@ -327,6 +300,7 @@ public class Favorites extends Forwarder implements View.OnClickListener, View.O
     }
 
     void onDataSetChanged() {
+        updateHomeVisibility();
         // Do not display the external bar when viewing all apps
         if(mainActivity.isViewingAllApps() && isExternalFavoriteBarEnabled()) {
             mainActivity.favoritesBar.setVisibility(View.GONE);
@@ -442,37 +416,44 @@ public class Favorites extends Forwarder implements View.OnClickListener, View.O
 
 
 
-    private Result getFavResult(int favNumber) {
-        if (favNumber >= favoritesPojo.size()) {
-            // Clicking on a favorite before everything is loaded.
-            if (BuildConfig.DEBUG) Log.i(TAG, "Clicking on an uninitialized favorite.");
-            return null;
-        }
-
-        // Favorites handling
-        Pojo pojo = favoritesPojo.get(favNumber);
-        return Result.fromPojo(mainActivity, pojo);
+    @Override
+    public void onClick(View view) {
+        Result.fromPojo(mainActivity, (Pojo) view.getTag()).fastLaunch(mainActivity, view);
+        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
     }
 
     @Override
-    public void onClick(View v) {
-        if (BuildConfig.DEBUG) Log.i(TAG,"onClick");
-        int favNumber = (int) v.getTag();
-        final Result result = getFavResult(favNumber);
-        result.fastLaunch(mainActivity, v);
-        v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
-
-    }
-
-    @Override
-    public boolean onLongClick(View v) {
-        int favNumber = (int) v.getTag();
-        final Result result = getFavResult(favNumber);
-        ListPopup popup = result.getPopupMenu(mainActivity, mainActivity.adapter, v);
+    public boolean onLongClick(View view) {
+        Pojo pojo = (Pojo) view.getTag();
+        Result result = Result.fromPojo(mainActivity, pojo);
+        boolean onHome = dataHandler().getHomeFavoritePosition(pojo.getFavoriteId()) != null;
+        ListPopup popup = result.getPopupMenu(mainActivity, mainActivity.adapter, view,
+                onHome ? () -> showFavoriteSizes(pojo.getFavoriteId()) : null);
         mainActivity.registerPopup(popup);
-        popup.show(v);
-        v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+        popup.show(view);
+        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
         return true;
+    }
+
+    private int homeSizePx(String id) {
+        return Math.round(dataHandler().getHomeFavoriteSizeDp(id) * mainActivity.getResources().getDisplayMetrics().density);
+    }
+
+    private void showFavoriteSizes(String id) {
+        int currentSize = dataHandler().getHomeFavoriteSizeDp(id);
+        int selected = -1;
+        for (int i = 0; i < HOME_SIZES_DP.length; i++) {
+            if (HOME_SIZES_DP[i] == currentSize) selected = i;
+        }
+        new AlertDialog.Builder(mainActivity)
+                .setTitle(R.string.resize_favorite)
+                .setSingleChoiceItems(R.array.home_favorite_size_labels, selected, (dialog, index) -> {
+                    dataHandler().setHomeFavoriteSizeDp(id, HOME_SIZES_DP[index]);
+                    onFavoriteChange();
+                    dialog.dismiss();
+                })
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
     }
 
     private boolean isExternalFavoriteBarEnabled() {
@@ -480,122 +461,80 @@ public class Favorites extends Forwarder implements View.OnClickListener, View.O
     }
 
     @Override
-    public boolean onTouch(View view, MotionEvent motionEvent) {
-        if (motionEvent.getAction() == MotionEvent.ACTION_DOWN) {
-            startTime = motionEvent.getEventTime();
-            contextMenuShown = false;
-            return true;
+    public boolean onTouch(View view, MotionEvent event) {
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                downX = event.getRawX();
+                downY = event.getRawY();
+                return true;
+            case MotionEvent.ACTION_MOVE:
+                int slop = ViewConfiguration.get(mainActivity).getScaledTouchSlop();
+                if (draggedImage == null && Math.hypot(event.getRawX() - downX, event.getRawY() - downY) > slop) {
+                    draggedImage = view;
+                    updateHomeVisibility();
+                    // A non-global drag carries only the local view identity.
+                    if (view.startDragAndDrop(ClipData.newPlainText("", ""), new View.DragShadowBuilder(view), view, 0)) {
+                        view.setAlpha(0.35f);
+                    } else {
+                        draggedImage = null;
+                        updateHomeVisibility();
+                    }
+                }
+                return true;
+            case MotionEvent.ACTION_UP:
+                if (draggedImage == null) {
+                    if (event.getEventTime() - event.getDownTime() >= ViewConfiguration.getLongPressTimeout())
+                        view.performLongClick();
+                    else
+                        view.performClick();
+                }
+                return true;
+            default:
+                return true;
         }
-        // No need to do the extra work
-        if(isDragging) {
-            return true;
-        }
+    }
 
-        // Click handlers first
-        long holdTime = motionEvent.getEventTime() - startTime;
-        if (holdTime < LONG_PRESS_DELAY && motionEvent.getAction() == MotionEvent.ACTION_UP) {
-            this.onClick(view);
-            return true;
-        }
-        if(!contextMenuShown && holdTime > LONG_PRESS_DELAY) {
-            contextMenuShown = true;
-            this.onLongClick(view);
-            return true;
-        }
-
-        // Drag handlers
-        int intCurrentY = Math.round(motionEvent.getY());
-        int intCurrentX = Math.round(motionEvent.getX());
-        int intStartY = motionEvent.getHistorySize() > 0 ? Math.round(motionEvent.getHistoricalY(0)) : intCurrentY;
-        int intStartX = motionEvent.getHistorySize() > 0 ? Math.round(motionEvent.getHistoricalX(0)) : intCurrentX;
-        boolean hasMoved = (Math.abs(intCurrentX - intStartX) > MOVE_SENSITIVITY) || (Math.abs(intCurrentY - intStartY) > MOVE_SENSITIVITY);
-
-        if (hasMoved && mDragEnabled) {
-            mDragEnabled = false;
-            MainActivity.dismissPopup();
-            mainActivity.closeContextMenu();
-            View.DragShadowBuilder shadowBuilder = new View.DragShadowBuilder(view);
-            view.startDrag(null, shadowBuilder, view, 0);
-            view.setVisibility(View.INVISIBLE);
-            return true;
-        }
-
-        return false;
+    private static float fraction(float center, int size, int available) {
+        return Math.max(0, Math.min(1, (center - size / 2f) / Math.max(1, available - size)));
     }
 
     @Override
-    public boolean onDrag(View v, final DragEvent event) {
-        int overFavIndex;
-
+    public boolean onDrag(View target, DragEvent event) {
+        if (draggedImage == null || event.getLocalState() != draggedImage) return false;
         switch (event.getAction()) {
-            case DragEvent.ACTION_DRAG_STARTED:
-                isDragging = true;
-                break;
-
-            case DragEvent.ACTION_DRAG_ENTERED:
-            case DragEvent.ACTION_DRAG_EXITED:
             case DragEvent.ACTION_DROP:
-                if (!isDragging) {
-                    return true;
-                }
-
-                overFavIndex = (int) v.getTag();
-                overApp = favoritesPojo.get(overFavIndex);
-
-                currentX = (event.getX() != 0.0f) ? event.getX() : currentX;
-                break;
-
-            case DragEvent.ACTION_DRAG_ENDED:
-                // Only need to handle this action once.
-                if(!isDragging) {
-                    return true;
-                }
-                isDragging = false;
-
-                // Reset dragging to what it should be
-                mDragEnabled = favCount > 1;
-
-                final View draggedView = (View) event.getLocalState();
-                if (draggedView == null){
-                    break;
-                }
-
-                // Sometimes we don't trigger onDrag over another app, in which case just drop.
-                if (overApp == null) {
-                    if (BuildConfig.DEBUG) Log.i(TAG, "Wasn't dragged over an app, returning app to starting position");
-                    draggedView.post(new Runnable() {
-                        @Override
-                        public void run() {
-                            draggedView.setVisibility(View.VISIBLE);
-                        }
-                    });
-                    break;
-                }
-
-                int draggedFavIndex = (int) draggedView.getTag();
-                final Pojo draggedApp = favoritesPojo.get(draggedFavIndex);
-
-                final int pos = KissApplication.getApplication(mainActivity).getDataHandler().getFavoritePosition(overApp.id);
-                draggedView.post(new Runnable() {
-                    @Override
-                    public void run() {
-                        // Signals to a View that the drag and drop operation has concluded.
-                        // If event result is set, this means the dragged view was dropped in target
-                        if (event.getResult()) {
-                            KissApplication.getApplication(mainActivity).getDataHandler().setFavoritePosition(mainActivity, draggedApp.id, pos);
-                            mainActivity.onFavoriteChange();
-                        } else {
-                            draggedView.setVisibility(View.VISIBLE);
+                String id = ((Pojo) draggedImage.getTag()).getFavoriteId();
+                if (target == home) {
+                    int size = homeSizePx(id);
+                    float x = fraction(event.getX() - home.getPaddingLeft(), size,
+                            home.getWidth() - home.getPaddingLeft() - home.getPaddingRight());
+                    float y = fraction(event.getY() - home.getPaddingTop(), size, home.getHeight() - home.getPaddingTop());
+                    dataHandler().placeFavoriteOnHome(id, x, y);
+                } else {
+                    ViewGroup bar = mainActivity.favoritesBar;
+                    String beforeId = null;
+                    boolean rtl = bar.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
+                    for (int i = 0; i < bar.getChildCount(); i++) {
+                        View slot = bar.getChildAt(i);
+                        View icon = slot.findViewById(R.id.favorite_item_image);
+                        float center = (slot.getLeft() + slot.getRight()) / 2f;
+                        if (icon != draggedImage && (rtl ? event.getX() >= center : event.getX() <= center)) {
+                            beforeId = ((Pojo) icon.getTag()).getFavoriteId();
+                            break;
                         }
                     }
-                });
-
+                    dataHandler().placeFavoriteOnBar(id, beforeId);
+                }
+                return true;
+            case DragEvent.ACTION_DRAG_ENDED:
+                draggedImage.setAlpha(1f);
+                draggedImage = null;
+                updateHomeVisibility();
+                onFavoriteChange();
                 break;
             default:
                 break;
         }
         return true;
     }
-
 }
-
