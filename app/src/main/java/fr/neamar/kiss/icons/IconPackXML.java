@@ -50,14 +50,15 @@ public class IconPackXML implements IconPack<IconPackXML.DrawableInfo> {
     private DrawableInfo frontImage = null;
     // scale factor of an icons pack
     private float factor = 1.0f;
-    private boolean loaded = false;
+    // Publish the parsed resources and mappings without making readers wait for the loader.
+    private volatile boolean loaded;
 
 
     public IconPackXML(String packageName) {
         iconPackPackageName = packageName;
     }
 
-    public synchronized boolean isLoaded() {
+    public boolean isLoaded() {
         return loaded;
     }
 
@@ -80,12 +81,12 @@ public class IconPackXML implements IconPack<IconPackXML.DrawableInfo> {
     }
 
     public boolean hasMask() {
-        return maskImage != null;
+        return loaded && maskImage != null;
     }
 
     @Override
     public Collection<DrawableInfo> getDrawableList() {
-        return Collections.unmodifiableCollection(drawableList);
+        return loaded ? Collections.unmodifiableCollection(drawableList) : Collections.emptyList();
     }
 
     @Nullable
@@ -95,6 +96,8 @@ public class IconPackXML implements IconPack<IconPackXML.DrawableInfo> {
 
     @Nullable
     public Drawable getComponentDrawable(String componentName) {
+        if (!loaded)
+            return null;
         HashSet<DrawableInfo> drawables = drawablesByComponent.get(componentName);
         if (drawables == null || drawables.isEmpty())
             return null;
@@ -123,6 +126,8 @@ public class IconPackXML implements IconPack<IconPackXML.DrawableInfo> {
     @NonNull
     @Override
     public Drawable applyBackgroundAndMask(@NonNull Context ctx, @NonNull Drawable systemIcon, boolean fitInside) {
+        if (!loaded)
+            return systemIcon;
         if (systemIcon instanceof BitmapDrawable) {
             return generateBitmap((BitmapDrawable) systemIcon);
         }

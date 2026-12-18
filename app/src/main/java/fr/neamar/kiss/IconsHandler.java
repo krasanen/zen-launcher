@@ -14,6 +14,7 @@ import android.graphics.Canvas;
 import android.graphics.Path;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
+import android.os.Looper;
 import android.preference.PreferenceManager;
 import android.util.Log;
 
@@ -51,7 +52,7 @@ public class IconsHandler {
 
     private final PackageManager pm;
     private final Context ctx;
-    private IconPackXML mIconPack = null;
+    private volatile IconPackXML mIconPack = null;
     private SystemIconPack mSystemPack = new SystemIconPack();
     private boolean mForceAdaptive = false;
     private boolean mContactPackMask = false;
@@ -121,6 +122,10 @@ public class IconsHandler {
         // system icons, nothing to do
         if (packageName == null || packageName.equalsIgnoreCase("default")) {
             cacheClear();
+            if (mLoadIconsPackTask != null) {
+                mLoadIconsPackTask.cancel();
+                mLoadIconsPackTask = null;
+            }
             mIconPack = null;
             return;
         }
@@ -135,11 +140,13 @@ public class IconsHandler {
             mIconPack = iconPack;
             // start async loading
             mLoadIconsPackTask = Utilities.runAsync((task) -> {
-                if (task == mLoadIconsPackTask)
-                    iconPack.load(ctx.getPackageManager());
+                if (!task.isCancelled())
+                    iconPack.load(pm);
             }, (task) -> {
                 if (!task.isCancelled() && task == mLoadIconsPackTask) {
                     mLoadIconsPackTask = null;
+                    if (mIconPack == iconPack)
+                        EventBus.getDefault().post(new ZEvent(ZEvent.State.REFRESH_UI));
                 }
             });
         }
@@ -154,19 +161,25 @@ public class IconsHandler {
         final String componentString = componentName.toString();
         final String cacheKey = AppPojo.getComponentName(componentName.getPackageName(), componentName.getClassName(), userHandle);
 
+        final IconPackXML iconPack = mIconPack;
+        final File cacheFile = cacheGetFileName(cacheKey, iconPack);
+
         // Search in cache
         {
-            Drawable cacheIcon = cacheGetDrawable(cacheKey);
+            Drawable cacheIcon = cacheGetDrawable(cacheFile);
             if (cacheIcon != null)
                 return cacheIcon;
         }
 
         // check the icon pack for a resource
-        if (mIconPack != null && userHandle.isCurrentUser()) {
-            // just checking will make this thread wait for the icon pack to load
-            if (!mIconPack.isLoaded())
-                return null;
-            Drawable iconPackDrawable = mIconPack.getComponentDrawable(componentString);
+        if (iconPack != null && userHandle.isCurrentUser()) {
+            if (!iconPack.isLoaded()) {
+                // Favorites retry on REFRESH_UI. Background requests can finish loading the pack.
+                if (Looper.myLooper() == Looper.getMainLooper())
+                    return null;
+                iconPack.load(pm);
+            }
+            Drawable iconPackDrawable = iconPack.getComponentDrawable(componentString);
             if (iconPackDrawable != null) {
                 Drawable drawable;
 
@@ -174,8 +187,8 @@ public class IconsHandler {
                     int shape = mSystemPack.getAdaptiveShape();
                     drawable = DrawableUtils.applyIconMaskShape(ctx, iconPackDrawable, shape, true);
                 } else
-                    drawable = mIconPack.applyBackgroundAndMask(ctx, iconPackDrawable, false);
-                storeDrawable(cacheGetFileName(cacheKey), drawable);
+                    drawable = iconPack.applyBackgroundAndMask(ctx, iconPackDrawable, false);
+                storeDrawable(cacheFile, drawable);
                 return drawable;
             }
         }
@@ -186,9 +199,9 @@ public class IconsHandler {
             return null;
 
         // if the icon pack has a mask, use that instead of the adaptive shape
-        if (mIconPack != null && mIconPack.hasMask() && userHandle.isCurrentUser()) {
-            Drawable drawable = mIconPack.applyBackgroundAndMask(ctx, systemIcon, false);
-            storeDrawable(cacheGetFileName(cacheKey), drawable);
+        if (iconPack != null && iconPack.hasMask() && userHandle.isCurrentUser()) {
+            Drawable drawable = iconPack.applyBackgroundAndMask(ctx, systemIcon, false);
+            storeDrawable(cacheFile, drawable);
             return drawable;
         }
 
@@ -201,7 +214,7 @@ public class IconsHandler {
         else
             drawable = systemIcon;
 
-        storeDrawable(cacheGetFileName(cacheKey), drawable);
+        storeDrawable(cacheFile, drawable);
         return drawable;
     }
 
@@ -211,8 +224,9 @@ public class IconsHandler {
         }
         if (!mContactPackMask)
             return DrawableUtils.applyIconMaskShape(ctx, drawable, mContactsShape, false);
-        if (mIconPack != null && mIconPack.hasMask())
-            return mIconPack.applyBackgroundAndMask(ctx, drawable, false);
+        IconPackXML iconPack = mIconPack;
+        if (iconPack != null && iconPack.hasMask())
+            return iconPack.applyBackgroundAndMask(ctx, drawable, false);
         // if pack has no mask, make it a circle
         int size = ctx.getResources().getDimensionPixelSize(R.dimen.result_icon_size);
         Bitmap b = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
@@ -265,12 +279,8 @@ public class IconsHandler {
 
     @NonNull
     public IconPack getIconPack() {
-        return mIconPack != null ? mIconPack : mSystemPack;
-    }
-
-    private boolean isDrawableInCache(String key) {
-        File drawableFile = cacheGetFileName(key);
-        return drawableFile.isFile();
+        IconPackXML iconPack = mIconPack;
+        return iconPack != null ? iconPack : mSystemPack;
     }
 
     private void storeDrawable(File drawableFile, Drawable drawable) {
@@ -287,15 +297,15 @@ public class IconsHandler {
         }
     }
 
-    private Drawable cacheGetDrawable(String key) {
+    private Drawable cacheGetDrawable(File cacheFile) {
 
-        if (!isDrawableInCache(key)) {
+        if (!cacheFile.isFile()) {
             return null;
         }
 
         FileInputStream fis;
         try {
-            fis = new FileInputStream(cacheGetFileName(key));
+            fis = new FileInputStream(cacheFile);
             BitmapDrawable drawable =
                     new BitmapDrawable(this.ctx.getResources(), BitmapFactory.decodeStream(fis));
             fis.close();
@@ -311,8 +321,8 @@ public class IconsHandler {
      * create path for icons cache like this
      * {cacheDir}/icons/{icons_pack_package_name}_{key_hash}.png
      */
-    private File cacheGetFileName(String key) {
-        String iconsPackPackageName = getIconPack().getPackPackageName();
+    private File cacheGetFileName(String key, @Nullable IconPackXML iconPack) {
+        String iconsPackPackageName = iconPack == null ? mSystemPack.getPackPackageName() : iconPack.getPackPackageName();
         return new File(getIconsCacheDir(), iconsPackPackageName + "_" + key.hashCode() + ".png");
     }
 

@@ -203,7 +203,9 @@ public class Favorites extends Forwarder implements View.OnClickListener, View.O
                 }
                 image.setImageDrawable(drawable);
             } else {
-                if (result instanceof ShortcutsResult) {
+                if (result instanceof AppResult) {
+                    image.setImageResource(android.R.drawable.sym_def_app_icon);
+                } else if (result instanceof ShortcutsResult) {
                     image.setImageResource(R.drawable.ic_open_in_browser_24px);
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                         image.setColorFilter(mainActivity.getColor(R.color.zenlauncher));
