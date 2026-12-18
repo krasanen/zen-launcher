@@ -12,6 +12,8 @@
         android:layout_width="match_parent"
         android:layout_height="@dimen/bar_height"
         android:layout_centerInParent="true"
+        android:paddingStart="@dimen/search_bar_content_inset"
+        android:paddingEnd="@dimen/search_bar_content_inset"
         android:gravity="center_vertical"
         android:orientation="horizontal"
         tools:layout="@layout/favorite_item">

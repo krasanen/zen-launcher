@@ -86,7 +86,7 @@ class InterfaceTweaks extends Forwarder {
     }
 
     void onResume() {
-        boolean largeSearchBar = prefs.getBoolean("large-search-bar", false);
+        boolean largeSearchBar = prefs.getBoolean("large-search-bar", true);
         Resources res = mainActivity.getResources();
         int searchHeight;
         if (largeSearchBar) {

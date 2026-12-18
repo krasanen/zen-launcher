@@ -39,7 +39,7 @@ public class TagDummyResult extends Result {
     }
 
     private Drawable getShape(Context context, SharedPreferences sharedPreferences) {
-        boolean largeSearchBar = sharedPreferences.getBoolean("large-search-bar", false);
+        boolean largeSearchBar = sharedPreferences.getBoolean("large-search-bar", true);
         int barSize = context.getResources().getDimensionPixelSize(largeSearchBar ? R.dimen.large_bar_height : R.dimen.bar_height);
 
         if ( gBackground == null || gBackground.getIntrinsicWidth() != barSize || gBackground.getIntrinsicHeight() != barSize ) {
@@ -60,7 +60,7 @@ public class TagDummyResult extends Result {
     }
 
     private Bitmap generateBitmap(Context context, SharedPreferences sharedPreferences) {
-        boolean largeSearchBar = sharedPreferences.getBoolean("large-search-bar", false);
+        boolean largeSearchBar = sharedPreferences.getBoolean("large-search-bar", true);
         int barSize = context.getResources().getDimensionPixelSize(largeSearchBar ? R.dimen.large_bar_height : R.dimen.bar_height);
 
         int width, height = width = barSize;

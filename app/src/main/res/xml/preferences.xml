@@ -247,7 +247,7 @@
                 android:key="transparent-favorites"
                 android:title="@string/transparent_favorites_bar" />
             <fr.neamar.kiss.SwitchPreference
-                android:defaultValue="false"
+                android:defaultValue="true"
                 android:key="large-search-bar"
                 android:title="@string/large_search_bar" />
             <fr.neamar.kiss.SwitchPreference
